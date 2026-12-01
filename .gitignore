@@ -1,0 +1,29 @@
+# Dependencies and package-manager caches
+node_modules/
+.npm-cache/
+.bun-cache/
+
+# Build output and test coverage
+dist/
+coverage/
+*.tsbuildinfo
+
+# Downloaded client snapshots and local runtime data
+.tetrio-selfhost/
+
+# Local environment variables (keep shareable templates)
+.env
+.env.*
+!.env.example
+!.env.*.example
+
+# Logs and temporary files
+*.log
+.tmp/
+*.swp
+*.swo
+*~
+
+# OS metadata
+.DS_Store
+Thumbs.db

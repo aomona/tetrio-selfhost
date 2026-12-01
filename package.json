@@ -1,0 +1,41 @@
+{
+  "name": "tetrio-selfhost",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Experimental local TETR.IO-compatible server and client patcher",
+  "bin": {
+    "tetrio-selfhost": "./dist/index.mjs"
+  },
+  "files": [
+    "dist",
+    "README.md"
+  ],
+  "type": "module",
+  "main": "./dist/index.mjs",
+  "module": "./dist/index.mjs",
+  "types": "./dist/index.d.mts",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.mts",
+      "import": "./dist/index.mjs"
+    }
+  },
+  "scripts": {
+    "dev": "bun src/index.ts",
+    "build": "vp pack",
+    "check": "vp check",
+    "format": "vp fmt . --write",
+    "test": "bun test",
+    "prepublishOnly": "bun run check && bun run build"
+  },
+  "dependencies": {
+    "hono": "^4.10.0",
+    "msgpackr": "^1.11.5",
+    "oxc-parser": "^0.95.0"
+  },
+  "devDependencies": {
+    "@types/bun": "latest",
+    "typescript": "^5.9.0",
+    "vite-plus": "latest"
+  }
+}
