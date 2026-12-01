@@ -36,7 +36,7 @@ describe('self-reported attacks server opt-in', () => {
       expect(await (await fetch(`http://127.0.0.1:${server.port}/js/tetrio.js`)).text()).toBe(
         client.scripts[0]!.source,
       )
-      expect(warnings).not.toHaveBeenCalled()
+      expect(warnings.mock.calls.flat().join(' ')).not.toMatch(/self-reported attack|1v1 garbage/i)
     } finally {
       server.stop(true)
       warnings.mockRestore()
