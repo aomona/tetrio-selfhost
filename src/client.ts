@@ -205,14 +205,10 @@ export function patchClientJavaScript(
  * The snapshot game bundle builds share links as `https://${c.domain}/...`
  * (upstream `tetr.io`) and parses pasted links by stripping that same
  * prefix. On a selfhosted origin (e.g. `http://127.0.0.1:PORT`) the copied
- * link would point at the live site and_joining it there never reaches the
- * local room, so:
- * - link *generation* (`Oi(...)` room/replay copy, X-post bodies, tracking
- *   pageviews, hijack redirects) uses `${location.origin}` instead, which
- *   carries the correct scheme, host and port at runtime;
- * - link *parsing* (room-ID quick find, multiplayer join box, desktop `goto`
- *   handler) strips both the upstream prefix and the current-origin prefix,
- *   so old `tetr.io` links keep working while local links are accepted.
+ * link would point at the live site. Room/replay copy and replay share
+ * text should carry the scheme, host and port of the opened origin.
+ * Quick find, the multiplayer join box and desktop `goto` must accept links
+ * from both the upstream and the current origin.
  *
  * Fail-closed: unparsable input, missing anchors, or an ambiguous layout
  * returns the original source with `applied:false` and modifies nothing.
@@ -234,7 +230,11 @@ export function patchInviteLinkOrigin(source: string): {
   // Verify the expected shape exists before touching any text: at least one
   // `https://${c.domain}` template pair and the room-copy call site.
   let templatePairs = 0
-  let roomCopySites = 0
+  const roomCopies = new Map([
+    ['Oi(`https://${c.domain}/${xt("roomid").innerHTML}`,"link")', 'xt'],
+    ['Ri(`https://${c.domain}/${vt("roomid").innerHTML}`,"link")', 'vt'],
+  ])
+  const roomLookups: string[] = []
   {
     const seen = new Set<object>()
     const visit = (value: unknown): void => {
@@ -268,25 +268,27 @@ export function patchInviteLinkOrigin(source: string): {
             templatePairs++
         }
       }
-      if (
-        node.type === 'CallExpression' &&
-        (node.callee as AstNode | undefined)?.type === 'Identifier' &&
-        ((node.callee as AstNode).name as unknown) === 'Oi'
-      )
-        roomCopySites++
+      if (node.type === 'CallExpression') {
+        const callee = node.callee as AstNode
+        if (callee.type === 'Identifier' && (callee.name === 'Oi' || callee.name === 'Ri')) {
+          const lookup = roomCopies.get(source.slice(node.start, node.end))
+          if (lookup) roomLookups.push(lookup)
+        }
+      }
       for (const child of Object.values(node)) visit(child)
     }
     visit(program)
   }
-  if (templatePairs < 2 || roomCopySites < 1) return unchanged
+  if (templatePairs < 2 || roomLookups.length !== 1) return unchanged
+  const [lookup] = roomLookups
   const GEN_PREFIX = 'https://${c.domain}'
   const GEN_REPLACEMENT = '${location.origin}'
   // Exact parsing helpers that must keep accepting the upstream prefix.
   const STARTS_WITH_ANCHOR = 't.startsWith(`https://${c.domain}/#`)'
   const GOTO_REPLACE_ANCHOR = 'const n=t.replace(`https://${c.domain}/#`,"")'
-  const FIND_REPLACE_ANCHOR = 'xt("tetra_find").value.replace(`https://${c.domain}/#`,"")'
+  const FIND_REPLACE_ANCHOR = lookup + '("tetra_find").value.replace(`https://${c.domain}/#`,"")'
   const JOIN_REPLACE_ANCHOR =
-    'xt("multi_join").value.replace("#","").replace(`https://${c.domain}/`,"")'
+    lookup + '("multi_join").value.replace("#","").replace(`https://${c.domain}/`,"")'
   const countOf = (haystack: string, needle: string): number => haystack.split(needle).length - 1
   if (
     countOf(source, STARTS_WITH_ANCHOR) !== 1 ||
@@ -297,11 +299,23 @@ export function patchInviteLinkOrigin(source: string): {
     return unchanged
   let code = source
   let replacements = 0
-  // 1. Generation: `https://${c.domain}` -> `${location.origin}`, except for
-  // the exact parsing helpers (`` `https://${c.domain}/#` `` and
-  // `` `https://${c.domain}/` `` as complete templates).
-  {
-    const pattern = /https:\/\/\$\{c\.domain\}(?!\/\#`|\/`)/g
+  if (lookup === 'vt') {
+    // 20261129: only the room/replay URLs embedded in copy and share text.
+    const shareSuffixes = [
+      '/${vt("roomid").innerHTML}`',
+      '/#${e.target.textContent}`',
+      '/#R:${e.id}`',
+      '/#R:${e.replayid}`',
+    ]
+    for (const suffix of shareSuffixes) {
+      code = code.replaceAll(GEN_PREFIX + suffix, () => {
+        replacements++
+        return GEN_REPLACEMENT + suffix
+      })
+    }
+  } else {
+    // Preserve the original bundle's generation rewrites.
+    const pattern = /https:\/\/\$\{c\.domain\}(?!\/#`|\/`)/g
     code = code.replace(pattern, () => {
       replacements++
       return GEN_REPLACEMENT
@@ -322,18 +336,9 @@ export function patchInviteLinkOrigin(source: string): {
       STARTS_WITH_ANCHOR,
       '(t.startsWith(`https://${c.domain}/#`)||t.startsWith(location.origin+"/#"))',
     ],
-    [
-      GOTO_REPLACE_ANCHOR,
-      'const n=t.replace(`https://${c.domain}/#`,"").replace(location.origin+"/#","")',
-    ],
-    [
-      FIND_REPLACE_ANCHOR,
-      'xt("tetra_find").value.replace(`https://${c.domain}/#`,"").replace(location.origin+"/#","")',
-    ],
-    [
-      JOIN_REPLACE_ANCHOR,
-      'xt("multi_join").value.replace("#","").replace(`https://${c.domain}/`,"").replace(location.origin+"/","")',
-    ],
+    [GOTO_REPLACE_ANCHOR, GOTO_REPLACE_ANCHOR + '.replace(location.origin+"/#","")'],
+    [FIND_REPLACE_ANCHOR, FIND_REPLACE_ANCHOR + '.replace(location.origin+"/#","")'],
+    [JOIN_REPLACE_ANCHOR, JOIN_REPLACE_ANCHOR + '.replace(location.origin+"/","")'],
   ]
   for (const [anchor, replacement] of parsingEdits) {
     if (countOf(code, anchor) !== 1) return unchanged
