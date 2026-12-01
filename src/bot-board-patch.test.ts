@@ -135,15 +135,17 @@ function attachForTest(
   }
   const factory = new Function(
     'v',
+    'k',
     'location',
     'globalThis',
     `${patched};return G;`,
   ) as unknown as (
     v: unknown,
+    k: unknown,
     location: unknown,
     fakeGlobalThis: unknown,
   ) => new () => Record<string, unknown>
-  const G = factory(ctor, loc, fakeGlobal)
+  const G = factory(ctor, ctor, loc, fakeGlobal)
   const inst = new G()
   inst['_socket'] = socketWrapper
   const returned = (inst['_AttachLocal'] as unknown as (arg: unknown) => unknown)({})
@@ -171,10 +173,11 @@ function readerAbsent(world: AttachWorld): void {
 }
 
 describe('patchLocalBoardObservation anchor and idempotence', () => {
-  test('applies exactly once to the synthetic fixture and stays parsable', () => {
-    const first = patchLocalBoardObservation(FIXTURE, ORIGIN)
+  test.each(['v', 'k'])('patches the %s constructor once and installs a working reader', (name) => {
+    const fixture = FIXTURE.replace('new v(', `new ${name}(`)
+    const first = patchLocalBoardObservation(fixture, ORIGIN)
     expect(first.applied).toBe(true)
-    expect(first.source).not.toBe(FIXTURE)
+    expect(first.source).not.toBe(fixture)
     expect(first.source).toContain(LOCAL_BOARD_TAG)
     expect(first.source).toContain(JSON.stringify(ORIGIN))
     expect(first.source).toContain('"43893"')
@@ -182,6 +185,8 @@ describe('patchLocalBoardObservation anchor and idempotence', () => {
     expect(first.source).toContain('/ribbon/')
     expect(first.source).toContain('readyState')
     parseClean(first.source)
+    const holder = { current: makeLiveState('afterT') }
+    expect(readerOf(attachGood(first.source, holder))()).toHaveProperty('piecesPlaced', 1)
     const second = patchLocalBoardObservation(first.source, ORIGIN)
     expect(second.applied).toBe(false)
     expect(second.source).toBe(first.source)
@@ -763,6 +768,19 @@ describe('anchor uniqueness, scope, and conflicting tags', () => {
     const result = patchLocalBoardObservation(duplicated, ORIGIN)
     expect(result.applied).toBe(false)
     expect(result.source).toBe(duplicated)
+  })
+
+  test.each(['v', 'k'])('rejects a %s method with either anchor in a comment', (name) => {
+    const fixture = FIXTURE.replace('new v(', `new ${name}(`)
+    for (const other of ['v', 'k']) {
+      const source = `${fixture} // ${ANCHOR.replace('new v(', `new ${other}(`)}`
+      expect(patchLocalBoardObservation(source, ORIGIN)).toEqual({ source, applied: false })
+    }
+  })
+
+  test('rejects an unknown constructor', () => {
+    const source = FIXTURE.replace('new v(', 'new q(')
+    expect(patchLocalBoardObservation(source, ORIGIN)).toEqual({ source, applied: false })
   })
 
   test('ignores the anchor inside comments and string literals', () => {

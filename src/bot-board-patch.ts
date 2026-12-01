@@ -2,9 +2,9 @@
  * bot-board-patch.ts — EXPERIMENTAL opt-in-only pure OXC source transformer.
  *
  * Pure function `patchLocalBoardObservation(source, expectedOrigin)` inserts a
- * tiny origin-gated board observer immediately after the exact declaration
- * `const t=new v("keyboard",{socket:this._socket});` inside the single class
- * method `_AttachLocal(e)` of a saved client bundle. It performs no I/O, makes
+ * tiny origin-gated board observer immediately after the keyboard declaration
+ * in the single class method `_AttachLocal(e)`. The two known minified
+ * constructor names are `v` and `k` (client 20261129). It performs no I/O, makes
  * no network requests, and modifies nothing except that one splice. The server
  * uses it only when `--experimental-bot-board` is enabled; the downloaded
  * snapshot is never modified by the server.
@@ -104,14 +104,17 @@
 
 import { parseSync } from 'oxc-parser'
 
-/** Exact minified anchor observed once in the saved bundle (definition only). */
-export const LOCAL_BOARD_ANCHOR = '_AttachLocal(e){const t=new v("keyboard",{socket:this._socket});'
-
-/** Exact declaration text the injection is spliced immediately after. */
-export const LOCAL_BOARD_DECL_TEXT = 'const t=new v("keyboard",{socket:this._socket});'
-
 /** Method prefix tying the AST declaration back to the exact anchor text. */
 export const LOCAL_BOARD_METHOD_PREFIX = '_AttachLocal(e){'
+
+/** Exact declaration and anchor for the original bundle. */
+export const LOCAL_BOARD_DECL_TEXT = 'const t=new v("keyboard",{socket:this._socket});'
+export const LOCAL_BOARD_ANCHOR = LOCAL_BOARD_METHOD_PREFIX + LOCAL_BOARD_DECL_TEXT
+
+const LOCAL_BOARD_ANCHORS = [
+  LOCAL_BOARD_ANCHOR,
+  LOCAL_BOARD_METHOD_PREFIX + 'const t=new k("keyboard",{socket:this._socket});',
+]
 
 /** Global tag installed by the injected observer (also the double-patch guard). */
 export const LOCAL_BOARD_TAG = '__DSH_LOCAL_BOARD_V1__'
@@ -203,7 +206,7 @@ function methodKeyName(node: AstNode): string | null {
   return null
 }
 
-/** True for exactly `const t=new v("keyboard",{socket:this._socket});`. */
+/** Match the keyboard declaration for either known constructor. */
 function isKeyboardDeclaration(node: AstNode): boolean {
   if (node.type !== 'VariableDeclaration' || node.kind !== 'const') return false
   const declarations = node.declarations as AstNode[] | undefined
@@ -215,7 +218,7 @@ function isKeyboardDeclaration(node: AstNode): boolean {
   const init = declarator.init as AstNode | undefined
   if (init?.type !== 'NewExpression') return false
   const callee = init.callee as AstNode | undefined
-  if (callee?.type !== 'Identifier' || callee.name !== 'v') return false
+  if (callee?.type !== 'Identifier' || (callee.name !== 'v' && callee.name !== 'k')) return false
   const args = init.arguments as AstNode[] | undefined
   if (!Array.isArray(args) || args.length !== 2) return false
   const first = args[0] as AstNode
@@ -460,10 +463,16 @@ export function patchLocalBoardObservation(
   // The exact anchor text must occur exactly once; comments, strings, and
   // near misses that happen to contain it still fail closed below via the
   // AST range check.
-  const firstAnchor = source.indexOf(LOCAL_BOARD_ANCHOR)
-  if (firstAnchor === -1 || source.indexOf(LOCAL_BOARD_ANCHOR, firstAnchor + 1) !== -1) {
-    return unchanged
+  let anchorStart = -1
+  let anchorEnd = -1
+  for (const anchor of LOCAL_BOARD_ANCHORS) {
+    const start = source.indexOf(anchor)
+    if (start === -1) continue
+    if (anchorStart !== -1 || source.indexOf(anchor, start + 1) !== -1) return unchanged
+    anchorStart = start
+    anchorEnd = start + anchor.length
   }
+  if (anchorStart === -1) return unchanged
   let program: unknown
   try {
     const parsed = parseSync('client.js', source)
@@ -493,11 +502,9 @@ export function patchLocalBoardObservation(
   const declEnd = declaration.end as number
   // The verified AST declaration must correspond to the exact anchor text:
   // this excludes anchors that only live in comments or string literals.
-  if (source.slice(declStart, declEnd) !== LOCAL_BOARD_DECL_TEXT) return unchanged
-  if (source.slice(declStart - LOCAL_BOARD_METHOD_PREFIX.length, declEnd) !== LOCAL_BOARD_ANCHOR) {
+  if (declStart !== anchorStart + LOCAL_BOARD_METHOD_PREFIX.length || declEnd !== anchorEnd) {
     return unchanged
   }
-  if (firstAnchor !== declStart - LOCAL_BOARD_METHOD_PREFIX.length) return unchanged
   const port = new URL(expectedOrigin).port
   const patched =
     source.slice(0, declEnd) +
