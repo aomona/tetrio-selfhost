@@ -2582,6 +2582,34 @@ describe('patchQuickPlayResultFallback', () => {
     expect(patchQuickPlayResultFallback(result.code).code).toBe(result.code)
   })
 
+  test('recognizes the 20261129 Zenith result handler and only replaces its Promise', () => {
+    const wait = 'new Promise((e=>{t._submitResolve=e}))'
+    const source =
+      'async function ir(e,t){sr.TRANSITION_LOCK=!0,document.body.classList.add("multiplextransitionlock"),t._Refresh();' +
+      `const n=Date.now(),s=await ${wait};s.stats&&ni.setZenithStats(s.stats),t.lastZenith=s,` +
+      'await new Promise((e=>ni.setUnsafeTimeout(e,n+1500-Date.now())));return s}'
+    const patched = patchQuickPlayResultFallback(source)
+    expect(patched).toEqual({ applied: true, code: source.replace(wait, replacement) })
+    for (const variant of [
+      patched.code,
+      minimal.replace('er(e,t)', 'ir(e,t)'),
+      source.replace('ir(e,t)', 'is(e,t)'),
+      source.replace('t._Refresh()', 't.other()'),
+      source.replace('t.lastZenith=s', 't.other=s'),
+      source.replace('_submitResolve=e', '_submitResolve = e'),
+      source + 'async function other(e,t){return await ' + wait + '}',
+      source + '{async function ir(e,t){}}',
+      source + minimal,
+    ]) {
+      expect(patchQuickPlayResultFallback(variant)).toEqual({ applied: false, code: variant })
+    }
+    const legacy = minimal + 'async function ir(e,t){return t}'
+    expect(patchQuickPlayResultFallback(legacy)).toEqual({
+      applied: true,
+      code: legacy.replace(wait, replacement),
+    })
+  })
+
   test('rejects near misses without changing text', () => {
     const variants = [
       // Not async.

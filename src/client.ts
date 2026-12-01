@@ -354,7 +354,7 @@ export function patchInviteLinkOrigin(source: string): {
 /**
  * Experimental local-only Quick Play results fallback for selfhost practice UI.
  * Replaces only the `new Promise(...)` expression awaited in
- * `async function er(e,t)` (`await new Promise((e=>{t._submitResolve=e}))`)
+ * the known Zenith result handler (`er(e,t)` or the 20261129 `ir(e,t)`)
  * with a local-only fallback that reuses the real local `e.replay.results`
  * when `game.submit` is unavailable. The fallback only runs on
  * `location.hostname === "127.0.0.1"` for zenith games and reports
@@ -379,7 +379,8 @@ export function patchQuickPlayResultFallback(source: string): {
   } catch {
     return unchanged
   }
-  const functions: AstNode[] = []
+  const legacyHandlers: AstNode[] = []
+  const renamedHandlers: AstNode[] = []
   const visitFunctions = (value: unknown, seen: Set<object>): void => {
     if (!value || typeof value !== 'object' || seen.has(value)) return
     seen.add(value)
@@ -392,21 +393,30 @@ export function patchQuickPlayResultFallback(source: string): {
       node.type === 'FunctionDeclaration' &&
       (node.async as unknown) === true &&
       (node.id as AstNode | undefined)?.type === 'Identifier' &&
-      ((node.id as AstNode).name as unknown) === 'er' &&
       Array.isArray(node.params) &&
       (node.params as AstNode[]).length === 2 &&
       (node.params as AstNode[])[0]?.type === 'Identifier' &&
       ((node.params as AstNode[])[0].name as unknown) === 'e' &&
       (node.params as AstNode[])[1]?.type === 'Identifier' &&
       ((node.params as AstNode[])[1].name as unknown) === 't'
-    )
-      functions.push(node)
+    ) {
+      const name = (node.id as AstNode).name
+      if (name === 'er') legacyHandlers.push(node)
+      if (name === 'ir') renamedHandlers.push(node)
+    }
     for (const child of Object.values(node)) visitFunctions(child, seen)
   }
   visitFunctions(program, new Set())
-  if (functions.length !== 1) return unchanged
-  const er = functions[0]
-  if (typeof er.start !== 'number' || typeof er.end !== 'number') return unchanged
+  const handlers = legacyHandlers.length ? legacyHandlers : renamedHandlers
+  if (handlers.length !== 1) return unchanged
+  const handler = handlers[0]
+  if (typeof handler.start !== 'number' || typeof handler.end !== 'number') return unchanged
+  if (!legacyHandlers.length) {
+    const zenithPrefix =
+      'async function ir(e,t){sr.TRANSITION_LOCK=!0,document.body.classList.add("multiplextransitionlock"),t._Refresh();' +
+      `const n=Date.now(),s=${TARGET_AWAIT};s.stats&&ni.setZenithStats(s.stats),t.lastZenith=s,`
+    if (!source.startsWith(zenithPrefix, handler.start)) return unchanged
+  }
   const unwrap = (node: AstNode): AstNode => {
     let current = node
     while (current?.type === 'ParenthesizedExpression') {
@@ -473,13 +483,13 @@ export function patchQuickPlayResultFallback(source: string): {
   visitTargets(program, new Set())
   if (matches.length !== 1) return unchanged
   const target = matches[0]
-  // The single target must live inside the verified `er` declaration so
+  // The single target must live inside the verified handler declaration so
   // identical text in other functions, strings, or comments never applies.
   if (
     typeof target.awaitNode.start !== 'number' ||
     typeof target.awaitNode.end !== 'number' ||
-    target.awaitNode.start < (er.start as number) ||
-    target.awaitNode.end > (er.end as number)
+    target.awaitNode.start < handler.start ||
+    target.awaitNode.end > handler.end
   )
     return unchanged
   const start = target.newNode.start as number
